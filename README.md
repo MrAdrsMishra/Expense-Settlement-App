@@ -74,6 +74,7 @@ The following pre-seeded accounts can be used immediately to log in and test mul
 | `alex` | `alex@example.com` | `Password123!` | Admin of `Weekend Trip` (Active) & `Office Lunch` (Settled) |
 | `rahul` | `rahul@example.com` | `Password123!` | Member of `Weekend Trip` & `Office Lunch`, has pending approval |
 | `sam` | `sam@example.com` | `Password123!` | Member of `Weekend Trip`, has pending approval |
+| `mr_adrs` | `adrshmishra018@gmail.com` | `Mishra018!` | Admin of `night out nasta` (Active) & `snacks` (not settled) |
 
 ## Running Tests & Production Build
 
