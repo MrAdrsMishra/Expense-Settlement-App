@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../services/api.js';
 
-const VANISH_DELAY_MS = 4000;
+const VANISH_DELAY_MS = 3000;
 const POLL_INTERVAL_MS = 4000;
 
 /**

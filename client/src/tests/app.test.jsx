@@ -7,6 +7,7 @@ import { ApprovalCard } from '../features/payments/ApprovalCard.jsx';
 import { GroupsPage } from '../features/groups/GroupsPage.jsx';
 import { GroupDetailsPage } from '../features/groups/GroupDetailsPage.jsx';
 import { AuthProvider } from '../hooks/useAuth.jsx';
+import { App } from '../App.jsx';
 import { api } from '../services/api.js';
 
 describe('Frontend Split Preview & Components', () => {
@@ -330,5 +331,22 @@ describe('Frontend Split Preview & Components', () => {
         expect.objectContaining({ status: 'completed', page: 1 })
       );
     });
+  });
+
+  it('blurs focused number inputs on wheel scroll to prevent accidental value changes', async () => {
+    render(<App />);
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.value = '100';
+    document.body.appendChild(input);
+
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.wheel(input, { deltaY: -100 });
+    expect(document.activeElement).not.toBe(input);
+    expect(input.value).toBe('100');
+
+    document.body.removeChild(input);
   });
 });

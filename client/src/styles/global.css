@@ -357,6 +357,18 @@ textarea {
   outline: 2px solid var(--primary-soft);
 }
 
+/* Hide browser step arrows on number/money inputs to avoid accidental floating-point increments */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
 .field-error {
   color: var(--danger);
   font-size: 0.82rem;

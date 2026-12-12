@@ -90,6 +90,31 @@ function PublicRoute({ children }) {
 }
 
 export function App() {
+  useEffect(() => {
+    const preventWheelOnNumberInput = (e) => {
+      const target = e.target;
+      const active = document.activeElement;
+      if (
+        (active?.tagName === 'INPUT' && active.type === 'number') ||
+        (target?.tagName === 'INPUT' && target.type === 'number')
+      ) {
+        if (active?.tagName === 'INPUT' && active.type === 'number') {
+          active.blur();
+        }
+      }
+    };
+
+    document.addEventListener('wheel', preventWheelOnNumberInput, {
+      capture: true,
+      passive: true,
+    });
+    return () => {
+      document.removeEventListener('wheel', preventWheelOnNumberInput, {
+        capture: true,
+      });
+    };
+  }, []);
+
   return (
     <AuthProvider>
       <BrowserRouter>
