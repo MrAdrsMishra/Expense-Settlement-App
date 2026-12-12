@@ -92,7 +92,7 @@ export function ExpenseDetailsPage() {
       };
       await api.createPayment(expenseId, payload);
       setShowPayForm(false);
-      setNotice('Payment recorded as Pending Approval. Every participant must accept to verify it.');
+      setNotice('Payment recorded as Pending Approval. Acceptance from at least one participating member will verify it.');
       await loadAll();
     } catch (err) {
       setError(err.message || 'Failed to record payment');
@@ -150,15 +150,7 @@ export function ExpenseDetailsPage() {
       )}
       <ErrorAlert error={error} onDismiss={() => setError('')} />
 
-      <div className="grid-4" style={{ marginBottom: 20 }}>
-        <div className="stat-card">
-          <div className="stat-label">Subtotal</div>
-          <div className="stat-value">{formatPaise(expense.subtotal)}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Adjustments</div>
-          <div className="stat-value">{formatPaise(expense.adjustmentTotal)}</div>
-        </div>
+      <div className="grid-3" style={{ marginBottom: 20 }}>
         <div className="stat-card">
           <div className="stat-label">Total Expense</div>
           <div className="stat-value" style={{ color: 'var(--primary)' }}>
@@ -170,6 +162,10 @@ export function ExpenseDetailsPage() {
           <div className="stat-value text-positive">
             {formatPaise(expense.verifiedVendorTotal)}
           </div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">Remaining to Fund</div>
+          <div className="stat-value">{formatPaise(expense.remainingToFund)}</div>
         </div>
       </div>
 
@@ -376,9 +372,6 @@ export function ExpenseDetailsPage() {
               <div key={ms.userId} className="list-row">
                 <div>
                   <strong>@{ms.user?.username}</strong>
-                  <div className="text-muted" style={{ fontSize: '0.82rem' }}>
-                    Base {formatPaise(ms.baseShare)} · Adj {formatPaise(ms.adjustmentShare)}
-                  </div>
                 </div>
                 <strong>{formatPaise(ms.finalShare)}</strong>
               </div>

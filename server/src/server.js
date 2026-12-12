@@ -1,9 +1,11 @@
 import { env } from './config/env.js';
 import { connectDB, disconnectDB, ensureIndexes } from './config/db.js';
+import { connectRedis, disconnectRedis } from './config/redis.js';
 import { createApp } from './app.js';
 
 async function start() {
   await connectDB();
+  await connectRedis();
   const app = createApp();
   await ensureIndexes();
 
@@ -13,6 +15,7 @@ async function start() {
 
   const shutdown = async () => {
     server.close(async () => {
+      await disconnectRedis();
       await disconnectDB();
       process.exit(0);
     });

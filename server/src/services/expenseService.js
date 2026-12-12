@@ -11,6 +11,8 @@ import { Errors } from '../utils/errors.js';
 import { buildPagination } from '../utils/response.js';
 import { requireGroupMembership } from './groupService.js';
 import { calculateExpenseBreakdown } from './splitService.js';
+import { filterApproverIds } from './paymentService.js';
+import { invalidateGroupCaches } from './cacheService.js';
 
 async function getActiveMemberIdSet(groupId, session) {
   const members = await GroupMember.find({ groupId, status: 'active' })
@@ -56,15 +58,19 @@ export async function invalidatePendingApprovalsForExpense(expenseId, session) {
     .session(session)
     .lean();
 
-  const approverSet = new Set();
+  const participantIds = [];
   for (const item of activeItems) {
     for (const p of item.participants || []) {
-      approverSet.add(p.userId.toString());
+      participantIds.push(p.userId.toString());
     }
   }
-  const requiredApproverIds = Array.from(approverSet);
 
   for (const payment of pendingPayments) {
+    const requiredApproverIds = filterApproverIds(participantIds, {
+      createdBy: payment.createdBy,
+      payerType: payment.payerType,
+      paidBy: payment.paidBy,
+    });
     if (requiredApproverIds.length === 0) {
       payment.status = 'cancelled';
       await payment.save({ session });
@@ -107,14 +113,13 @@ async function recalculateAndPersistExpense(expense, session) {
       participants: item.participants,
       status: item.status,
     })),
-    adjustments: expense.adjustments || [],
     activeMemberIds,
   });
 
   expense.subtotal = breakdown.subtotal;
-  expense.adjustmentTotal = breakdown.adjustmentTotal;
+  expense.adjustmentTotal = 0;
   expense.totalAmount = breakdown.totalAmount;
-  expense.adjustments = breakdown.adjustments;
+  expense.adjustments = [];
   await expense.save({ session });
 
   await ExpenseShare.deleteMany({ expenseId: expense._id }).session(session);
@@ -164,7 +169,6 @@ export async function createExpense(groupId, actorUserId, payload) {
       const activeMemberIds = await getActiveMemberIdSet(groupId, session);
       const breakdown = calculateExpenseBreakdown({
         items: payload.items,
-        adjustments: payload.adjustments || [],
         activeMemberIds,
       });
 
@@ -177,9 +181,9 @@ export async function createExpense(groupId, actorUserId, payload) {
             createdBy: actorUserId,
             currency: 'INR',
             subtotal: breakdown.subtotal,
-            adjustmentTotal: breakdown.adjustmentTotal,
+            adjustmentTotal: 0,
             totalAmount: breakdown.totalAmount,
-            adjustments: breakdown.adjustments,
+            adjustments: [],
             status: 'active',
           },
         ],
@@ -205,22 +209,118 @@ export async function createExpense(groupId, actorUserId, payload) {
       const insertedItems = await ExpenseItem.insertMany(itemDocs, { session });
 
       const shareDocs = [];
+      const approverSet = new Set();
       insertedItems.forEach((itemDoc, idx) => {
         for (const ps of breakdown.items[idx].participantShares) {
+          approverSet.add(ps.userId);
           shareDocs.push({
             expenseId: expense._id,
             expenseItemId: itemDoc._id,
             groupId,
             userId: new mongoose.Types.ObjectId(ps.userId),
             baseShare: ps.baseShare,
-            adjustmentShare: ps.adjustmentShare,
-            finalShare: ps.finalShare,
+            adjustmentShare: 0,
+            finalShare: ps.baseShare,
           });
         }
       });
 
       if (shareDocs.length > 0) {
         await ExpenseShare.insertMany(shareDocs, { session });
+      }
+
+      // Capture initial payments made during expense creation
+      const initialPayments = payload.payments || [];
+      if (initialPayments.length > 0) {
+        const requiredApproverIds = Array.from(approverSet);
+        if (requiredApproverIds.length === 0) {
+          throw Errors.unprocessable('Expense has no active participants to approve payments');
+        }
+
+        let vendorPaymentTotal = 0;
+        let memberPaymentTotal = 0;
+        const paymentDocs = [];
+
+        for (const p of initialPayments) {
+          if (p.payerType === 'user' && !activeMemberIds.has(p.paidBy.toString())) {
+            throw Errors.unprocessable('Payment payer must be an active member of this group');
+          }
+          if (p.paidTo.type === 'group_member') {
+            const recMember = await GroupMember.findOne({
+              groupId,
+              userId: p.paidTo.memberId,
+            }).session(session);
+            if (!recMember) {
+              throw Errors.unprocessable('Payment recipient must be a member of this group');
+            }
+            memberPaymentTotal += p.amount;
+          } else {
+            vendorPaymentTotal += p.amount;
+          }
+
+          paymentDocs.push({
+            expenseId: expense._id,
+            groupId,
+            payerType: p.payerType,
+            paidBy: p.payerType === 'user' ? p.paidBy : null,
+            externalPayer:
+              p.payerType === 'external'
+                ? {
+                    name: p.externalPayer.name.trim(),
+                    reference: p.externalPayer.reference?.trim() || '',
+                  }
+                : { name: '', reference: '' },
+            paidTo: {
+              type: p.paidTo.type,
+              vendorName: p.paidTo.type === 'vendor' ? p.paidTo.vendorName.trim() : '',
+              memberId: p.paidTo.type === 'group_member' ? p.paidTo.memberId : null,
+            },
+            amount: p.amount,
+            status: 'pending_approval',
+            approvalVersion: 1,
+            createdBy: actorUserId,
+          });
+        }
+
+        if (vendorPaymentTotal > expense.totalAmount) {
+          throw Errors.unprocessable(
+            `Initial vendor payments (${vendorPaymentTotal}) exceed expense total (${expense.totalAmount})`,
+            [{ field: 'payments', message: 'Vendor payments exceed expense total' }],
+            'EXCEEDS_EXPENSE_TOTAL'
+          );
+        }
+        if (memberPaymentTotal > expense.totalAmount) {
+          throw Errors.unprocessable(
+            `Initial group member payments (${memberPaymentTotal}) exceed expense total (${expense.totalAmount})`,
+            [{ field: 'payments', message: 'Member payments exceed expense total' }],
+            'EXCEEDS_EXPENSE_TOTAL'
+          );
+        }
+
+        const insertedPayments = await ExpensePayment.insertMany(paymentDocs, { session });
+        const approvalDocs = [];
+        const rawParticipantIds = Array.from(approverSet);
+        for (const payDoc of insertedPayments) {
+          const paymentApprovers = filterApproverIds(rawParticipantIds, {
+            createdBy: payDoc.createdBy,
+            payerType: payDoc.payerType,
+            paidBy: payDoc.paidBy,
+          });
+          for (const uid of paymentApprovers) {
+            approvalDocs.push({
+              paymentId: payDoc._id,
+              expenseId: expense._id,
+              groupId,
+              userId: new mongoose.Types.ObjectId(uid),
+              decision: 'pending',
+              approvalVersion: 1,
+              decidedAt: null,
+            });
+          }
+        }
+        if (approvalDocs.length > 0) {
+          await PaymentApproval.insertMany(approvalDocs, { session });
+        }
       }
 
       await Group.updateOne(
@@ -233,6 +333,7 @@ export async function createExpense(groupId, actorUserId, payload) {
     await session.endSession();
   }
 
+  await invalidateGroupCaches(groupId);
   return getExpenseDetails(createdExpenseId.toString(), actorUserId);
 }
 
@@ -484,10 +585,6 @@ export async function updateExpense(expenseId, actorUserId, payload) {
       if (payload.description !== undefined) {
         expense.description = payload.description.trim();
       }
-      if (payload.adjustments !== undefined) {
-        expense.adjustments = payload.adjustments;
-        materialChange = true;
-      }
 
       if (payload.status === 'voided' && expense.status !== 'voided') {
         expense.status = 'voided';
@@ -511,11 +608,7 @@ export async function updateExpense(expenseId, actorUserId, payload) {
         throw Errors.unprocessable('Cannot edit a voided expense');
       }
 
-      if (payload.adjustments !== undefined) {
-        await recalculateAndPersistExpense(expense, session);
-      } else {
-        await expense.save({ session });
-      }
+      await expense.save({ session });
 
       if (materialChange) {
         await invalidatePendingApprovalsForExpense(expense._id, session);
@@ -525,7 +618,9 @@ export async function updateExpense(expenseId, actorUserId, payload) {
     await session.endSession();
   }
 
-  return getExpenseDetails(expenseId, actorUserId);
+  const details = await getExpenseDetails(expenseId, actorUserId);
+  await invalidateGroupCaches(details.expense.groupId);
+  return details;
 }
 
 export async function addExpenseItem(expenseId, actorUserId, payload) {
@@ -578,7 +673,9 @@ export async function addExpenseItem(expenseId, actorUserId, payload) {
     await session.endSession();
   }
 
-  return getExpenseDetails(expenseId, actorUserId);
+  const details = await getExpenseDetails(expenseId, actorUserId);
+  await invalidateGroupCaches(details.expense.groupId);
+  return details;
 }
 
 export async function updateExpenseItem(expenseId, itemId, actorUserId, payload) {
@@ -631,7 +728,9 @@ export async function updateExpenseItem(expenseId, itemId, actorUserId, payload)
     await session.endSession();
   }
 
-  return getExpenseDetails(expenseId, actorUserId);
+  const details = await getExpenseDetails(expenseId, actorUserId);
+  await invalidateGroupCaches(details.expense.groupId);
+  return details;
 }
 
 export async function voidExpenseItem(expenseId, itemId, actorUserId) {
@@ -672,5 +771,7 @@ export async function voidExpenseItem(expenseId, itemId, actorUserId) {
     await session.endSession();
   }
 
-  return getExpenseDetails(expenseId, actorUserId);
+  const details = await getExpenseDetails(expenseId, actorUserId);
+  await invalidateGroupCaches(details.expense.groupId);
+  return details;
 }

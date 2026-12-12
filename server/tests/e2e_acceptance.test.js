@@ -104,24 +104,13 @@ describe('Section 17 End-to-End Acceptance Scenario', () => {
     const paymentId = payRes.body.data.payment.id;
     expect(payRes.body.data.payment.status).toBe('pending_approval');
 
-    // 5. Approval sequence: Alex -> pending, Rahul -> pending, Sam -> verified
+    // 5. Approval sequence: Verified as soon as 1 required participant accepts
     const d1 = await request(app)
-      .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${alex.token}`)
-      .send({ decision: 'accept' });
-    expect(d1.body.data.payment.status).toBe('pending_approval');
-
-    const d2 = await request(app)
       .post(`/api/v1/payments/${paymentId}/decision`)
       .set('Authorization', `Bearer ${rahul.token}`)
       .send({ decision: 'accept' });
-    expect(d2.body.data.payment.status).toBe('pending_approval');
-
-    const d3 = await request(app)
-      .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${sam.token}`)
-      .send({ decision: 'accept' });
-    expect(d3.body.data.payment.status).toBe('verified');
+    expect(d1.status).toBe(200);
+    expect(d1.body.data.payment.status).toBe('verified');
 
     // 6. Verify confirmed balances: Alex +₹650, Rahul -₹300, Sam -₹350
     const balAfterPay = await request(app)

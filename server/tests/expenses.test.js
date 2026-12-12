@@ -40,7 +40,7 @@ async function setupGroupWithThreeUsers() {
   };
 }
 
-describe('Expenses, Items, Splits, Adjustments, and Editing', () => {
+describe('Expenses, Items, Splits, Initial Payments, and Editing', () => {
   it('creates an expense with multiple items, distinct participants, and mixed split methods', async () => {
     const { groupId, alex, rahul, sam } = await setupGroupWithThreeUsers();
 
@@ -79,23 +79,107 @@ describe('Expenses, Items, Splits, Adjustments, and Editing', () => {
             participants: [{ userId: sam.user.id }],
           },
         ],
-        adjustments: [
-          { type: 'tax', calculationType: 'percentage', value: 10, allocationMode: 'proportional' },
-          { type: 'discount', calculationType: 'fixed', value: 5000, allocationMode: 'equal' },
-        ],
       });
 
     expect(res.status).toBe(201);
     const { expense, items, memberShares } = res.body.data;
-    // subtotal = 60000 + 20000 + 15000 = 95000
-    // tax = 9500, discount = -5000 => adjustmentTotal = 4500, totalAmount = 99500
+    // subtotal = 60000 + 20000 + 15000 = 95000; adjustmentTotal = 0
     expect(expense.subtotal).toBe(95000);
-    expect(expense.adjustmentTotal).toBe(4500);
-    expect(expense.totalAmount).toBe(99500);
+    expect(expense.adjustmentTotal).toBe(0);
+    expect(expense.totalAmount).toBe(95000);
     expect(items).toHaveLength(3);
 
     const totalAllocated = memberShares.reduce((s, m) => s + m.finalShare, 0);
     expect(totalAllocated).toBe(expense.totalAmount);
+  });
+
+  it('captures initial payments to vendor or group member during expense creation and enforces approval & cap', async () => {
+    const { groupId, alex, rahul, sam } = await setupGroupWithThreeUsers();
+
+    // Reject if initial vendor payments exceed expense total
+    const overPay = await request(app)
+      .post(`/api/v1/groups/${groupId}/expenses`)
+      .set('Authorization', `Bearer ${alex.token}`)
+      .send({
+        title: 'Overpaid Dinner',
+        items: [
+          {
+            name: 'Dinner',
+            quantity: 1,
+            unitPrice: 50000,
+            splitType: 'equal',
+            participants: [{ userId: alex.user.id }, { userId: rahul.user.id }],
+          },
+        ],
+        payments: [
+          {
+            payerType: 'user',
+            paidBy: alex.user.id,
+            paidTo: { type: 'vendor', vendorName: 'Cafe' },
+            amount: 60000,
+          },
+        ],
+      });
+    expect(overPay.status).toBe(422);
+    expect(overPay.body.error.code).toBe('EXCEEDS_EXPENSE_TOTAL');
+
+    // Create expense with 2 instant vendor payments (Alex 60000 + Rahul 35000 = 95000)
+    const okRes = await request(app)
+      .post(`/api/v1/groups/${groupId}/expenses`)
+      .set('Authorization', `Bearer ${alex.token}`)
+      .send({
+        title: 'Dinner With Instant Payments',
+        items: [
+          {
+            name: 'Pizza',
+            quantity: 1,
+            unitPrice: 60000,
+            splitType: 'equal',
+            participants: [
+              { userId: alex.user.id },
+              { userId: rahul.user.id },
+              { userId: sam.user.id },
+            ],
+          },
+          {
+            name: 'Dessert',
+            quantity: 1,
+            unitPrice: 35000,
+            splitType: 'assigned',
+            participants: [{ userId: sam.user.id }],
+          },
+        ],
+        payments: [
+          {
+            payerType: 'user',
+            paidBy: alex.user.id,
+            paidTo: { type: 'vendor', vendorName: 'Bistro' },
+            amount: 60000,
+          },
+          {
+            payerType: 'user',
+            paidBy: rahul.user.id,
+            paidTo: { type: 'vendor', vendorName: 'Bistro' },
+            amount: 35000,
+          },
+        ],
+      });
+
+    expect(okRes.status).toBe(201);
+    expect(okRes.body.data.payments).toHaveLength(2);
+    expect(okRes.body.data.payments[0].status).toBe('pending_approval');
+    expect(okRes.body.data.payments[1].status).toBe('pending_approval');
+
+    // Acceptance by another required participant verifies the instant payment (creator/payer cannot self-approve)
+    const alexPayment = okRes.body.data.payments.find(
+      (p) => p.paidBy?.id === alex.user.id
+    );
+    const finalDecision = await request(app)
+      .post(`/api/v1/payments/${alexPayment.id}/decision`)
+      .set('Authorization', `Bearer ${rahul.token}`)
+      .send({ decision: 'accept' });
+    expect(finalDecision.status).toBe(200);
+    expect(finalDecision.body.data.payment.status).toBe('verified');
   });
 
   it('rejects invalid percentages, invalid custom totals, and non-group participants', async () => {

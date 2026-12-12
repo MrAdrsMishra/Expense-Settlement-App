@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
+import { isRedisReady } from '../config/redis.js';
 import { authRouter, usersRouter } from './authRoutes.js';
 import { groupRouter } from './groupRoutes.js';
 import { expenseRouter } from './expenseRoutes.js';
@@ -8,7 +10,14 @@ import { settlementRouter } from './settlementRoutes.js';
 export const apiRouter = Router();
 
 apiRouter.get('/health', (_req, res) => {
-  res.json({ success: true, data: { status: 'ok' } });
+  res.json({
+    success: true,
+    data: {
+      status: 'ok',
+      db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+      redis: isRedisReady() ? 'connected' : 'disabled_or_disconnected',
+    },
+  });
 });
 
 apiRouter.use('/auth', authRouter);

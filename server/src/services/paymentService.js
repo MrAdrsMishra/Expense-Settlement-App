@@ -9,6 +9,7 @@ import { toPublicUser } from '../models/User.js';
 import { Errors } from '../utils/errors.js';
 import { buildPagination } from '../utils/response.js';
 import { requireGroupMembership } from './groupService.js';
+import { invalidateGroupCaches } from './cacheService.js';
 
 function formatPayment(p) {
   return {
@@ -33,6 +34,17 @@ function formatPayment(p) {
     status: p.status,
     approvalVersion: p.approvalVersion,
     verifiedAt: p.verifiedAt,
+    verifiedBy: p.verifiedBy?._id
+      ? toPublicUser(p.verifiedBy)
+      : p.verifiedBy
+        ? { id: p.verifiedBy.toString() }
+        : null,
+    declinedAt: p.declinedAt,
+    declinedBy: p.declinedBy?._id
+      ? toPublicUser(p.declinedBy)
+      : p.declinedBy
+        ? { id: p.declinedBy.toString() }
+        : null,
     reversedAt: p.reversedAt,
     reversalReason: p.reversalReason || '',
     createdBy: p.createdBy?._id ? toPublicUser(p.createdBy) : null,
@@ -41,7 +53,25 @@ function formatPayment(p) {
   };
 }
 
-async function getRequiredApproverIds(expenseId, session) {
+/**
+ * Filters active expense participant IDs to exclude the payment creator and payer
+ * when other participants exist, so a user cannot accept or decline their own payment.
+ */
+export function filterApproverIds(participantIds, { createdBy, payerType, paidBy }) {
+  const unique = Array.from(new Set(participantIds.map((id) => id.toString())));
+  const creatorStr = createdBy ? createdBy.toString() : null;
+  const payerStr = payerType === 'user' && paidBy ? paidBy.toString() : null;
+
+  const others = unique.filter((id) => id !== creatorStr && id !== payerStr);
+  if (others.length > 0) return others;
+
+  const nonCreators = unique.filter((id) => id !== creatorStr);
+  if (nonCreators.length > 0) return nonCreators;
+
+  return unique;
+}
+
+async function getRequiredApproverIds(expenseId, paymentContext, session) {
   const activeItems = await ExpenseItem.find({
     expenseId,
     status: 'active',
@@ -50,13 +80,13 @@ async function getRequiredApproverIds(expenseId, session) {
     .session(session)
     .lean();
 
-  const set = new Set();
+  const participantIds = [];
   for (const item of activeItems) {
     for (const p of item.participants || []) {
-      set.add(p.userId.toString());
+      participantIds.push(p.userId.toString());
     }
   }
-  return Array.from(set);
+  return filterApproverIds(participantIds, paymentContext);
 }
 
 async function assertFundingCap({ expense, paidToType, amount, excludePaymentId = null, session }) {
@@ -122,7 +152,15 @@ export async function createPayment(expenseId, actorUserId, payload) {
         }
       }
 
-      const requiredApproverIds = await getRequiredApproverIds(expense._id, session);
+      const requiredApproverIds = await getRequiredApproverIds(
+        expense._id,
+        {
+          createdBy: actorUserId,
+          payerType: payload.payerType,
+          paidBy: payload.paidBy,
+        },
+        session
+      );
       if (requiredApproverIds.length === 0) {
         throw Errors.unprocessable('Expense has no active participants to approve this payment');
       }
@@ -186,7 +224,9 @@ export async function createPayment(expenseId, actorUserId, payload) {
     await session.endSession();
   }
 
-  return getPaymentApprovals(createdPaymentId.toString(), actorUserId);
+  const details = await getPaymentApprovals(createdPaymentId.toString(), actorUserId);
+  await invalidateGroupCaches(details.payment.groupId);
+  return details;
 }
 
 export async function listExpensePayments(expenseId, actorUserId) {
@@ -204,6 +244,8 @@ export async function listExpensePayments(expenseId, actorUserId) {
   const payments = await ExpensePayment.find({ expenseId })
     .populate('paidBy', 'username displayName avatarUrl')
     .populate('paidTo.memberId', 'username displayName avatarUrl')
+    .populate('verifiedBy', 'username displayName avatarUrl')
+    .populate('declinedBy', 'username displayName avatarUrl')
     .populate('createdBy', 'username displayName avatarUrl')
     .sort({ createdAt: -1, _id: -1 })
     .lean();
@@ -253,6 +295,8 @@ export async function getPaymentApprovals(paymentId, actorUserId) {
     .populate('groupId', 'name')
     .populate('paidBy', 'username displayName avatarUrl')
     .populate('paidTo.memberId', 'username displayName avatarUrl')
+    .populate('verifiedBy', 'username displayName avatarUrl')
+    .populate('declinedBy', 'username displayName avatarUrl')
     .populate('createdBy', 'username displayName avatarUrl')
     .lean();
 
@@ -330,17 +374,63 @@ export async function listPendingApprovalsForUser(actorUserId, { page = 1, limit
     { $sort: { 'payment.createdAt': -1, _id: -1 } },
   ];
 
-  const allMatches = await PaymentApproval.aggregate(pipeline);
+  const recentThreshold = new Date(Date.now() - 12000);
+  const actorObjId = new mongoose.Types.ObjectId(actorUserId);
+
+  const userApprovalPaymentIds = await PaymentApproval.distinct('paymentId', {
+    userId: actorObjId,
+    ...(groupId ? { groupId: new mongoose.Types.ObjectId(groupId) } : {}),
+  });
+
+  const membershipGroupFilter = groupId ? { groupId: new mongoose.Types.ObjectId(groupId) } : {};
+
+  const [allMatches, recentPaymentDocs, myWaitingDocs] = await Promise.all([
+    PaymentApproval.aggregate(pipeline),
+    ExpensePayment.find({
+      ...membershipGroupFilter,
+      status: 'verified',
+      verifiedAt: { $gte: recentThreshold },
+      $or: [
+        { createdBy: actorObjId },
+        { paidBy: actorObjId },
+        { _id: { $in: userApprovalPaymentIds } },
+      ],
+    })
+      .select('_id')
+      .sort({ verifiedAt: -1, _id: -1 })
+      .limit(5)
+      .lean(),
+    ExpensePayment.find({
+      ...membershipGroupFilter,
+      status: 'pending_approval',
+      $or: [{ createdBy: actorObjId }, { paidBy: actorObjId }],
+    })
+      .select('_id')
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(10)
+      .lean(),
+  ]);
+
   const totalItems = allMatches.length;
   const paged = allMatches.slice((page - 1) * limit, page * limit);
 
+  const pendingPaymentIdSet = new Set(allMatches.map((r) => r.payment._id.toString()));
   const paymentIds = paged.map((r) => r.payment._id);
-  const detailedPayments = await Promise.all(
-    paymentIds.map((pid) => getPaymentApprovals(pid.toString(), actorUserId))
-  );
+  const recentPaymentIds = recentPaymentDocs.map((r) => r._id);
+  const waitingIds = myWaitingDocs
+    .map((r) => r._id)
+    .filter((id) => !pendingPaymentIdSet.has(id.toString()));
+
+  const [detailedPayments, recentlyAccepted, myWaitingPayments] = await Promise.all([
+    Promise.all(paymentIds.map((pid) => getPaymentApprovals(pid.toString(), actorUserId))),
+    Promise.all(recentPaymentIds.map((pid) => getPaymentApprovals(pid.toString(), actorUserId))),
+    Promise.all(waitingIds.map((pid) => getPaymentApprovals(pid.toString(), actorUserId))),
+  ]);
 
   return {
     pendingApprovals: detailedPayments,
+    myWaitingPayments,
+    recentlyAccepted,
     pagination: buildPagination({ page, limit, totalItems }),
   };
 }
@@ -369,6 +459,16 @@ export async function submitPaymentDecision(paymentId, actorUserId, decisionInpu
       }).session(session);
 
       if (!approval) {
+        const isCreator = payment.createdBy.toString() === actorUserId.toString();
+        const isPayer =
+          payment.payerType === 'user' &&
+          payment.paidBy?.toString() === actorUserId.toString();
+        if (isCreator || isPayer) {
+          throw Errors.forbidden(
+            'You cannot accept or decline a payment you recorded or paid',
+            'CANNOT_APPROVE_OWN_PAYMENT'
+          );
+        }
         throw Errors.forbidden(
           'Only required expense participants can approve or decline this payment',
           'NOT_REQUIRED_APPROVER'
@@ -393,23 +493,36 @@ export async function submitPaymentDecision(paymentId, actorUserId, decisionInpu
       await approval.save({ session });
 
       if (mappedDecision === 'declined') {
-        await ExpensePayment.findOneAndUpdate(
+        const updated = await ExpensePayment.findOneAndUpdate(
           {
             _id: payment._id,
             status: 'pending_approval',
             approvalVersion: payment.approvalVersion,
           },
-          { $set: { status: 'declined' } },
-          { session }
+          {
+            $set: {
+              status: 'declined',
+              declinedAt: new Date(),
+              declinedBy: actorUserId,
+            },
+          },
+          { new: true, session }
         );
+        if (!updated) {
+          throw Errors.conflict(
+            'Payment status changed concurrently',
+            [],
+            'PAYMENT_ALREADY_FINALIZED'
+          );
+        }
       } else {
-        const remainingUnaccepted = await PaymentApproval.countDocuments({
+        const acceptedCount = await PaymentApproval.countDocuments({
           paymentId: payment._id,
           approvalVersion: payment.approvalVersion,
-          decision: { $ne: 'accepted' },
+          decision: 'accepted',
         }).session(session);
 
-        if (remainingUnaccepted === 0) {
+        if (acceptedCount >= 1) {
           const expense = await Expense.findById(payment.expenseId).session(session);
           if (!expense || expense.status !== 'active') {
             throw Errors.unprocessable('Associated expense is no longer active');
@@ -424,7 +537,7 @@ export async function submitPaymentDecision(paymentId, actorUserId, decisionInpu
           });
 
           // Atomic conditional status transition prevents concurrent double verification
-          await ExpensePayment.findOneAndUpdate(
+          const updated = await ExpensePayment.findOneAndUpdate(
             {
               _id: payment._id,
               status: 'pending_approval',
@@ -434,10 +547,18 @@ export async function submitPaymentDecision(paymentId, actorUserId, decisionInpu
               $set: {
                 status: 'verified',
                 verifiedAt: new Date(),
+                verifiedBy: actorUserId,
               },
             },
-            { session }
+            { new: true, session }
           );
+          if (!updated) {
+            throw Errors.conflict(
+              'Payment status changed concurrently',
+              [],
+              'PAYMENT_ALREADY_FINALIZED'
+            );
+          }
         }
       }
 
@@ -451,7 +572,9 @@ export async function submitPaymentDecision(paymentId, actorUserId, decisionInpu
     await session.endSession();
   }
 
-  return getPaymentApprovals(paymentId, actorUserId);
+  const details = await getPaymentApprovals(paymentId, actorUserId);
+  await invalidateGroupCaches(details.payment.groupId);
+  return details;
 }
 
 export async function cancelPayment(paymentId, actorUserId) {
@@ -492,7 +615,9 @@ export async function cancelPayment(paymentId, actorUserId) {
     await session.endSession();
   }
 
-  return getPaymentApprovals(paymentId, actorUserId);
+  const details = await getPaymentApprovals(paymentId, actorUserId);
+  await invalidateGroupCaches(details.payment.groupId);
+  return details;
 }
 
 export async function reversePayment(paymentId, actorUserId, reason = '') {
@@ -535,5 +660,7 @@ export async function reversePayment(paymentId, actorUserId, reason = '') {
     await session.endSession();
   }
 
-  return getPaymentApprovals(paymentId, actorUserId);
+  const details = await getPaymentApprovals(paymentId, actorUserId);
+  await invalidateGroupCaches(details.payment.groupId);
+  return details;
 }

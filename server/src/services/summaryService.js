@@ -8,8 +8,10 @@ import { buildPagination } from '../utils/response.js';
 import { requireGroupMembership } from './groupService.js';
 import {
   computeGroupFinancialState,
+  computeGroupsFinancialStates,
   getUserPendingApprovalCountsByGroup,
 } from './balanceService.js';
+import { cacheKeys, getCached, setCached } from './cacheService.js';
 
 /**
  * Computes greedy minimum-transfer suggested settlements for positive/negative member balances.
@@ -62,6 +64,11 @@ export async function getGroupBalances(groupId, actorUserId) {
 
 export async function getGroupSummary(groupId, actorUserId) {
   const { group } = await requireGroupMembership(groupId, actorUserId);
+
+  const cacheKey = cacheKeys.groupSummary(groupId.toString());
+  const cached = await getCached(cacheKey);
+  if (cached) return cached;
+
   const [state, recentExpenses, activeMemberCount] = await Promise.all([
     computeGroupFinancialState(groupId),
     Expense.find({ groupId, status: 'active' })
@@ -72,7 +79,7 @@ export async function getGroupSummary(groupId, actorUserId) {
     GroupMember.countDocuments({ groupId, status: 'active' }),
   ]);
 
-  return {
+  const result = {
     group: {
       id: group._id.toString(),
       name: group.name,
@@ -92,9 +99,16 @@ export async function getGroupSummary(groupId, actorUserId) {
       createdAt: e.createdAt,
     })),
   };
+
+  await setCached(cacheKey, result);
+  return result;
 }
 
 export async function getUserBalances(actorUserId) {
+  const cacheKey = cacheKeys.userBalances(actorUserId.toString());
+  const cached = await getCached(cacheKey);
+  if (cached) return cached;
+
   const memberships = await GroupMember.find({
     userId: actorUserId,
     status: 'active',
@@ -103,30 +117,31 @@ export async function getUserBalances(actorUserId) {
     .lean();
 
   if (memberships.length === 0) {
-    return {
+    const emptyResult = {
       totalOwedToMe: 0,
       totalIOwe: 0,
       netBalance: 0,
       pendingApprovalCount: 0,
       groupBalances: [],
     };
+    await setCached(cacheKey, emptyResult);
+    return emptyResult;
   }
 
   const groupIds = memberships.map((m) => m.groupId);
-  const [groups, pendingCounts] = await Promise.all([
+  const [groups, pendingCounts, statesMap] = await Promise.all([
     Group.find({ _id: { $in: groupIds } }).sort({ updatedAt: -1, _id: -1 }).lean(),
     getUserPendingApprovalCountsByGroup(actorUserId, groupIds),
+    computeGroupsFinancialStates(groupIds),
   ]);
-
-  const states = await Promise.all(groups.map((g) => computeGroupFinancialState(g._id)));
 
   let totalOwedToMe = 0;
   let totalIOwe = 0;
   let pendingApprovalCount = 0;
 
-  const groupBalances = groups.map((g, idx) => {
-    const state = states[idx];
+  const groupBalances = groups.map((g) => {
     const gid = g._id.toString();
+    const state = statesMap.get(gid);
     const myEntry = state.balances.find((b) => b.userId === actorUserId.toString());
     const net = myEntry ? myEntry.netBalance : 0;
 
@@ -148,13 +163,16 @@ export async function getUserBalances(actorUserId) {
     };
   });
 
-  return {
+  const result = {
     totalOwedToMe,
     totalIOwe,
     netBalance: totalOwedToMe - totalIOwe,
     pendingApprovalCount,
     groupBalances,
   };
+
+  await setCached(cacheKey, result);
+  return result;
 }
 
 export async function getUserExpenses(actorUserId, { page = 1, limit = 10 }) {

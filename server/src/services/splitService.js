@@ -186,15 +186,15 @@ export function calculateItemBaseShares(item, activeMemberIds = null) {
 }
 
 /**
- * Computes full item shares, expense adjustments, and final participant shares.
- * Ensures:
+ * Computes full item shares and expense total without tax, discount, or adjustments.
+ * Keeps baseShare/finalShare fields consistent for internal accounting invariants:
  * - sum(item.baseShares) === item.baseAmount
- * - sum(item.finalShares) === item.baseAmount + itemAdjustment
+ * - sum(item.finalShares) === item.baseAmount
  * - sum(all active item finalShares) === expense.totalAmount
  *
- * @param {{ items: Array, adjustments?: Array, activeMemberIds?: Set<string> }} params
+ * @param {{ items: Array, activeMemberIds?: Set<string> }} params
  */
-export function calculateExpenseBreakdown({ items, adjustments = [], activeMemberIds = null }) {
+export function calculateExpenseBreakdown({ items, activeMemberIds = null }) {
   if (!Array.isArray(items)) {
     throw Errors.unprocessable('Items must be an array');
   }
@@ -219,140 +219,22 @@ export function calculateExpenseBreakdown({ items, adjustments = [], activeMembe
       status: 'active',
       baseAmount,
       adjustmentAmount: 0,
-      participantShares,
+      participantShares: participantShares.map((p) => ({
+        ...p,
+        adjustmentShare: 0,
+        finalShare: p.baseShare,
+      })),
     };
   });
 
   const activeItems = computedItems.filter((item) => item.status === 'active');
   const subtotal = activeItems.reduce((acc, item) => acc + item.baseAmount, 0);
 
-  const normalizedAdjustments = [];
-  const itemAdjustmentTotals = new Map(activeItems.map((item) => [item.index, 0]));
-
-  for (const adj of adjustments || []) {
-    const {
-      type,
-      calculationType,
-      value,
-      allocationMode = 'proportional',
-      customAllocations = [],
-    } = adj;
-
-    if (!['tax', 'discount', 'service_charge'].includes(type)) {
-      throw Errors.unprocessable(`Invalid adjustment type "${type}"`);
-    }
-    if (!['fixed', 'percentage'].includes(calculationType)) {
-      throw Errors.unprocessable(`Invalid adjustment calculationType "${calculationType}"`);
-    }
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-      throw Errors.unprocessable('Adjustment value must be a non-negative number');
-    }
-
-    let unsignedAmount;
-    if (calculationType === 'fixed') {
-      if (!Number.isInteger(value)) {
-        throw Errors.unprocessable('Fixed adjustment value must be an integer in paise');
-      }
-      unsignedAmount = value;
-    } else {
-      unsignedAmount = Math.round((subtotal * value) / 100);
-    }
-
-    const signedAmount = type === 'discount' ? -unsignedAmount : unsignedAmount;
-    const normalizedSignedAmount = signedAmount === 0 ? 0 : signedAmount;
-
-    if (activeItems.length > 0 && normalizedSignedAmount !== 0) {
-      let itemAmounts;
-      if (allocationMode === 'proportional') {
-        const weights =
-          subtotal > 0
-            ? activeItems.map((item) => item.baseAmount)
-            : activeItems.map(() => 1);
-        itemAmounts = allocateByWeights(normalizedSignedAmount, weights);
-      } else if (allocationMode === 'equal') {
-        itemAmounts = allocateByWeights(
-          normalizedSignedAmount,
-          activeItems.map(() => 1)
-        );
-      } else if (allocationMode === 'custom') {
-        const allocationByKey = new Map();
-        for (const entry of customAllocations) {
-          if (!Number.isInteger(entry.amount)) {
-            throw Errors.unprocessable('Custom adjustment allocation amounts must be integer paise');
-          }
-          const key = entry.expenseItemId?.toString() ?? String(entry.itemIndex);
-          allocationByKey.set(key, entry.amount);
-        }
-
-        itemAmounts = activeItems.map((item) => {
-          const byId = item.id ? allocationByKey.get(item.id) : undefined;
-          const byIdx = allocationByKey.get(String(item.index));
-          return byId ?? byIdx ?? 0;
-        });
-
-        const customSum = itemAmounts.reduce((acc, a) => acc + a, 0);
-        if (Math.abs(customSum) !== Math.abs(normalizedSignedAmount) || customSum !== normalizedSignedAmount) {
-          // Also allow caller to specify positive magnitudes for discount custom allocations if they match unsignedAmount
-          if (type === 'discount' && customSum === unsignedAmount) {
-            itemAmounts = itemAmounts.map((a) => (a === 0 ? 0 : -a));
-          } else {
-            throw Errors.unprocessable(
-              `Custom adjustment allocations (${customSum}) must equal adjustment amount (${normalizedSignedAmount})`
-            );
-          }
-        }
-      } else {
-        throw Errors.unprocessable(`Invalid adjustment allocationMode "${allocationMode}"`);
-      }
-
-      activeItems.forEach((item, activeIdx) => {
-        const prev = itemAdjustmentTotals.get(item.index) || 0;
-        itemAdjustmentTotals.set(item.index, prev + itemAmounts[activeIdx]);
-      });
-    }
-
-    normalizedAdjustments.push({
-      type,
-      calculationType,
-      value,
-      amount: normalizedSignedAmount,
-      allocationMode,
-      customAllocations,
-    });
-  }
-
-  const adjustmentTotal = normalizedAdjustments.reduce((acc, adj) => acc + adj.amount, 0);
-  const totalAmount = subtotal + adjustmentTotal;
-
-  if (totalAmount < 0) {
-    throw Errors.unprocessable('Total discounts cannot exceed expense subtotal plus charges');
-  }
-
-  for (const item of activeItems) {
-    const itemAdj = itemAdjustmentTotals.get(item.index) || 0;
-    item.adjustmentAmount = itemAdj;
-
-    const weights =
-      item.baseAmount > 0
-        ? item.participantShares.map((p) => p.baseShare)
-        : item.participantShares.map(() => 1);
-    const participantAdjs = allocateByWeights(itemAdj, weights);
-
-    item.participantShares = item.participantShares.map((p, idx) => {
-      const adjustmentShare = participantAdjs[idx];
-      return {
-        ...p,
-        adjustmentShare,
-        finalShare: p.baseShare + adjustmentShare,
-      };
-    });
-  }
-
   return {
     subtotal,
-    adjustmentTotal,
-    totalAmount,
-    adjustments: normalizedAdjustments,
+    adjustmentTotal: 0,
+    totalAmount: subtotal,
+    adjustments: [],
     items: computedItems,
   };
 }

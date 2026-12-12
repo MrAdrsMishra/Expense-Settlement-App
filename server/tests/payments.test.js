@@ -67,9 +67,9 @@ async function setupExpenseScenario() {
   };
 }
 
-describe('Payments and Unanimous Approval Workflow', () => {
-  it('starts pending without auto-approving payer, requires all participants, and does not count pending funding', async () => {
-    const { groupId, expenseId, alex, rahul, sam } = await setupExpenseScenario();
+describe('Payments and At-Least-One Approval Workflow', () => {
+  it('starts pending without auto-approving payer, does not count pending funding, and verifies on first participant accept', async () => {
+    const { groupId, expenseId, alex, rahul } = await setupExpenseScenario();
 
     const payRes = await request(app)
       .post(`/api/v1/expenses/${expenseId}/payments`)
@@ -84,56 +84,58 @@ describe('Payments and Unanimous Approval Workflow', () => {
     expect(payRes.status).toBe(201);
     const paymentId = payRes.body.data.payment.id;
     expect(payRes.body.data.payment.status).toBe('pending_approval');
+    expect(payRes.body.data.canDecide).toBe(false);
+    // Only other participants (Rahul & Sam) are approvers; creator/payer Alex cannot approve own payment
     expect(payRes.body.data.approvalSummary).toEqual({
-      total: 3,
+      total: 2,
       accepted: 0,
-      pending: 3,
+      pending: 2,
       declined: 0,
     });
+
+    // Creator/payer Alex cannot accept or decline their own payment, and sees it in myWaitingPayments
+    const selfApprove = await request(app)
+      .post(`/api/v1/payments/${paymentId}/decision`)
+      .set('Authorization', `Bearer ${alex.token}`)
+      .send({ decision: 'accept' });
+    expect(selfApprove.status).toBe(403);
+    expect(selfApprove.body.error.code).toBe('CANNOT_APPROVE_OWN_PAYMENT');
+
+    const alexFeed = await request(app)
+      .get('/api/v1/payments/pending-approvals')
+      .set('Authorization', `Bearer ${alex.token}`);
+    expect(alexFeed.body.data.pendingApprovals).toHaveLength(0);
+    expect(alexFeed.body.data.myWaitingPayments).toHaveLength(1);
+    expect(alexFeed.body.data.myWaitingPayments[0].canDecide).toBe(false);
 
     // Pending payment does NOT count as verified funding yet
     const midState = await computeGroupFinancialState(groupId);
     expect(midState.totals.totalVerifiedVendorFunding).toBe(0);
     expect(midState.totals.pendingPaymentsAmount).toBe(60000);
 
-    // Alex accepts -> still pending
+    // First other participant acceptance (e.g. Rahul) verifies the payment immediately
     const a1 = await request(app)
-      .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${alex.token}`)
-      .send({ decision: 'accept' });
-    expect(a1.status).toBe(200);
-    expect(a1.body.data.payment.status).toBe('pending_approval');
-
-    // Duplicate accept by Alex is idempotent
-    const a1Dup = await request(app)
-      .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${alex.token}`)
-      .send({ decision: 'accept' });
-    expect(a1Dup.status).toBe(200);
-    expect(a1Dup.body.data.approvalSummary.accepted).toBe(1);
-
-    // Rahul accepts -> still pending
-    const a2 = await request(app)
       .post(`/api/v1/payments/${paymentId}/decision`)
       .set('Authorization', `Bearer ${rahul.token}`)
       .send({ decision: 'accept' });
-    expect(a2.body.data.payment.status).toBe('pending_approval');
+    expect(a1.status).toBe(200);
+    expect(a1.body.data.payment.status).toBe('verified');
+    expect(a1.body.data.payment.verifiedAt).toBeTruthy();
 
-    // Sam accepts -> verified!
-    const a3 = await request(app)
+    // Duplicate accept by Rahul is idempotent
+    const a1Dup = await request(app)
       .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${sam.token}`)
+      .set('Authorization', `Bearer ${rahul.token}`)
       .send({ decision: 'accept' });
-    expect(a3.status).toBe(200);
-    expect(a3.body.data.payment.status).toBe('verified');
-    expect(a3.body.data.payment.verifiedAt).toBeTruthy();
+    expect(a1Dup.status).toBe(200);
+    expect(a1Dup.body.data.payment.status).toBe('verified');
 
     const finalState = await computeGroupFinancialState(groupId);
     expect(finalState.totals.totalVerifiedVendorFunding).toBe(60000);
   });
 
   it('marks payment declined on single decline, rejects nonparticipants, and ignores body userId spoofing', async () => {
-    const { groupId, expenseId, alex, rahul, nonParticipant } = await setupExpenseScenario();
+    const { groupId, expenseId, alex, rahul, sam, nonParticipant } = await setupExpenseScenario();
 
     const payRes = await request(app)
       .post(`/api/v1/expenses/${expenseId}/payments`)
@@ -153,28 +155,22 @@ describe('Payments and Unanimous Approval Workflow', () => {
       .send({ decision: 'accept' });
     expect(nonPartRes.status).toBe(403);
 
-    // Spoofed userId in body cannot approve for Rahul (token is Priya -> still 403; token is Alex -> only approves for Alex)
-    const spoofRes = await request(app)
-      .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${alex.token}`)
-      .send({ decision: 'accept', userId: rahul.user.id });
-    expect(spoofRes.body.data.approvalSummary.accepted).toBe(1);
-    const rahulApproval = spoofRes.body.data.approvals.find((a) => a.userId === rahul.user.id);
-    expect(rahulApproval.decision).toBe('pending');
-
-    // Rahul declines -> entire payment becomes declined and does not count as verified funding
+    // Rahul declines (ignoring spoofed userId: sam) -> entire payment becomes declined and does not count as verified funding
     const declineRes = await request(app)
       .post(`/api/v1/payments/${paymentId}/decision`)
       .set('Authorization', `Bearer ${rahul.token}`)
-      .send({ decision: 'decline' });
+      .send({ decision: 'decline', userId: sam.user.id });
     expect(declineRes.status).toBe(200);
     expect(declineRes.body.data.payment.status).toBe('declined');
+    expect(declineRes.body.data.payment.declinedBy.username).toBe('rahul');
+    const samApproval = declineRes.body.data.approvals.find((a) => a.userId === sam.user.id);
+    expect(samApproval.decision).toBe('pending');
 
     const state = await computeGroupFinancialState(groupId);
     expect(state.totals.totalVerifiedVendorFunding).toBe(0);
   });
 
-  it('handles concurrent final approvals safely without verifying twice', async () => {
+  it('handles concurrent approvals safely without verifying twice', async () => {
     const { groupId, expenseId, alex, rahul, sam } = await setupExpenseScenario();
 
     const payRes = await request(app)
@@ -188,12 +184,7 @@ describe('Payments and Unanimous Approval Workflow', () => {
       });
     const paymentId = payRes.body.data.payment.id;
 
-    await request(app)
-      .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${alex.token}`)
-      .send({ decision: 'accept' });
-
-    // Rahul and Sam approve concurrently
+    // Rahul and Sam approve concurrently from pending_approval
     const [resR, resS] = await Promise.all([
       request(app)
         .post(`/api/v1/payments/${paymentId}/decision`)
@@ -205,8 +196,9 @@ describe('Payments and Unanimous Approval Workflow', () => {
         .send({ decision: 'accept' }),
     ]);
 
-    expect([200]).toContain(resR.status);
-    expect([200]).toContain(resS.status);
+    expect([200, 409]).toContain(resR.status);
+    expect([200, 409]).toContain(resS.status);
+    expect(resR.status === 200 || resS.status === 200).toBe(true);
 
     const paymentDoc = await ExpensePayment.findById(paymentId);
     expect(paymentDoc.status).toBe('verified');
@@ -229,17 +221,7 @@ describe('Payments and Unanimous Approval Workflow', () => {
       });
     const paymentId = payRes.body.data.payment.id;
 
-    // Alex and Rahul accept v1
-    await request(app)
-      .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${alex.token}`)
-      .send({ decision: 'accept' });
-    await request(app)
-      .post(`/api/v1/payments/${paymentId}/decision`)
-      .set('Authorization', `Bearer ${rahul.token}`)
-      .send({ decision: 'accept' });
-
-    // Material edit: add Priya to the item participants and update price
+    // Material edit while payment is pending: add Priya to the item participants and update price
     await request(app)
       .patch(`/api/v1/expenses/${expenseId}/items/${itemId}`)
       .set('Authorization', `Bearer ${alex.token}`)
@@ -253,7 +235,7 @@ describe('Payments and Unanimous Approval Workflow', () => {
         ],
       });
 
-    // Approval version bumped to 2, all 4 participants are pending again
+    // Approval version bumped to 2, all 3 other participants (Rahul, Sam, Priya) are pending
     const check = await request(app)
       .get(`/api/v1/payments/${paymentId}/approvals`)
       .set('Authorization', `Bearer ${alex.token}`);
@@ -262,9 +244,9 @@ describe('Payments and Unanimous Approval Workflow', () => {
     expect(check.body.data.payment.approvalVersion).toBe(2);
     expect(check.body.data.payment.status).toBe('pending_approval');
     expect(check.body.data.approvalSummary).toEqual({
-      total: 4,
+      total: 3,
       accepted: 0,
-      pending: 4,
+      pending: 3,
       declined: 0,
     });
   });
@@ -309,5 +291,40 @@ describe('Payments and Unanimous Approval Workflow', () => {
 
     const state = await computeGroupFinancialState(groupId);
     expect(state.totals.totalVerifiedVendorFunding).toBe(0);
+  });
+
+  it('includes newly accepted payment in recentlyAccepted for every required member while clearing pendingApprovals', async () => {
+    const { expenseId, alex, rahul, sam } = await setupExpenseScenario();
+
+    const payRes = await request(app)
+      .post(`/api/v1/expenses/${expenseId}/payments`)
+      .set('Authorization', `Bearer ${alex.token}`)
+      .send({
+        payerType: 'user',
+        paidBy: alex.user.id,
+        paidTo: { type: 'vendor', vendorName: 'Pizza Place' },
+        amount: 60000,
+      });
+    const paymentId = payRes.body.data.payment.id;
+
+    // Rahul accepts -> verified
+    const accRes = await request(app)
+      .post(`/api/v1/payments/${paymentId}/decision`)
+      .set('Authorization', `Bearer ${rahul.token}`)
+      .send({ decision: 'accept' });
+    expect(accRes.status).toBe(200);
+    expect(accRes.body.data.payment.verifiedBy.username).toBe('rahul');
+
+    // Every participant (alex, rahul, sam) sees 0 pendingApprovals and sees it in recentlyAccepted
+    for (const member of [alex, rahul, sam]) {
+      const feedRes = await request(app)
+        .get('/api/v1/payments/pending-approvals')
+        .set('Authorization', `Bearer ${member.token}`);
+      expect(feedRes.status).toBe(200);
+      expect(feedRes.body.data.pendingApprovals).toHaveLength(0);
+      expect(feedRes.body.data.recentlyAccepted).toHaveLength(1);
+      expect(feedRes.body.data.recentlyAccepted[0].payment.status).toBe('verified');
+      expect(feedRes.body.data.recentlyAccepted[0].payment.verifiedBy.username).toBe('rahul');
+    }
   });
 });

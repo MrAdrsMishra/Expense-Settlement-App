@@ -22,9 +22,13 @@ export function GroupDetailsPage() {
   const [expenses, setExpenses] = useState([]);
   const [expPagination, setExpPagination] = useState(null);
   const [expPage, setExpPage] = useState(1);
+  const [expSearchInput, setExpSearchInput] = useState('');
+  const [expSearch, setExpSearch] = useState('');
+  const [expStatusFilter, setExpStatusFilter] = useState('');
   const [settlements, setSettlements] = useState([]);
   const [settlePagination, setSettlePagination] = useState(null);
   const [settlePage, setSettlePage] = useState(1);
+  const [settleStatusFilter, setSettleStatusFilter] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -47,8 +51,17 @@ export function GroupDetailsPage() {
       const [gRes, bRes, eRes, sRes] = await Promise.all([
         api.getGroup(groupId),
         api.getGroupBalances(groupId),
-        api.listGroupExpenses(groupId, { page: expPage, limit: 10 }),
-        api.listGroupSettlements(groupId, { page: settlePage, limit: 10 }),
+        api.listGroupExpenses(groupId, {
+          page: expPage,
+          limit: 10,
+          search: expSearch,
+          status: expStatusFilter,
+        }),
+        api.listGroupSettlements(groupId, {
+          page: settlePage,
+          limit: 10,
+          status: settleStatusFilter,
+        }),
       ]);
       setGroupData(gRes);
       setBalancesData(bRes);
@@ -61,7 +74,7 @@ export function GroupDetailsPage() {
     } finally {
       setLoading(false);
     }
-  }, [groupId, expPage, settlePage]);
+  }, [groupId, expPage, expSearch, expStatusFilter, settlePage, settleStatusFilter]);
 
   useEffect(() => {
     loadGroup();
@@ -252,14 +265,67 @@ export function GroupDetailsPage() {
 
       {tab === 'expenses' && (
         <section>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 10,
+              marginBottom: 14,
+            }}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setExpPage(1);
+                setExpSearch(expSearchInput);
+              }}
+              style={{ display: 'flex', gap: 8, flex: '1 1 260px', maxWidth: 400 }}
+            >
+              <input
+                className="form-control"
+                type="search"
+                aria-label="Search expenses"
+                value={expSearchInput}
+                onChange={(e) => setExpSearchInput(e.target.value)}
+                placeholder="Search expenses..."
+              />
+              <button type="submit" className="btn btn-secondary">
+                Search
+              </button>
+            </form>
+
+            <select
+              aria-label="Filter expenses by status"
+              className="form-control"
+              style={{ width: 'auto', minWidth: 150 }}
+              value={expStatusFilter}
+              onChange={(e) => {
+                setExpPage(1);
+                setExpStatusFilter(e.target.value);
+              }}
+            >
+              <option value="">All Statuses</option>
+              <option value="active">Active</option>
+              <option value="voided">Voided</option>
+            </select>
+          </div>
+
           {expenses.length === 0 ? (
             <EmptyState
-              title="No expenses yet"
-              description="Add the first shared expense for this group."
+              title={expSearch || expStatusFilter ? 'No matching expenses' : 'No expenses yet'}
+              description={
+                expSearch || expStatusFilter
+                  ? 'Try clearing your expense search or status filter.'
+                  : 'Add the first shared expense for this group.'
+              }
               action={
-                <Link to={`/groups/${groupId}/expenses/new`} className="btn btn-primary">
-                  Add Expense
-                </Link>
+                !expSearch && !expStatusFilter ? (
+                  <Link to={`/groups/${groupId}/expenses/new`} className="btn btn-primary">
+                    Add Expense
+                  </Link>
+                ) : null
               }
             />
           ) : (
@@ -430,9 +496,42 @@ export function GroupDetailsPage() {
           </div>
 
           <section className="card">
-            <h2 className="card-title">Settlement History</h2>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <h2 className="card-title" style={{ margin: 0 }}>
+                Settlement History
+              </h2>
+              <select
+                aria-label="Filter settlements by status"
+                className="form-control"
+                style={{ width: 'auto', minWidth: 160 }}
+                value={settleStatusFilter}
+                onChange={(e) => {
+                  setSettlePage(1);
+                  setSettleStatusFilter(e.target.value);
+                }}
+              >
+                <option value="">All Statuses</option>
+                <option value="pending">Pending</option>
+                <option value="completed">Completed</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="reversed">Reversed</option>
+              </select>
+            </div>
             {settlements.length === 0 ? (
-              <div className="text-muted">No settlements recorded in this group yet.</div>
+              <div className="text-muted">
+                {settleStatusFilter
+                  ? 'No settlements match the selected filter.'
+                  : 'No settlements recorded in this group yet.'}
+              </div>
             ) : (
               <>
                 <div className="list-stack">
@@ -496,26 +595,41 @@ export function GroupDetailsPage() {
           <section className="card">
             <h2 className="card-title">Active Members</h2>
             <div className="list-stack">
-              {members.map((m) => (
-                <div key={m.id} className="list-row">
-                  <div>
-                    <strong>@{m.user.username}</strong> · {m.user.displayName}
-                    <div style={{ marginTop: 4 }}>
-                      <span className="badge badge-neutral">{m.role}</span>
+              {members.map((m) => {
+                const memberBal = balancesData?.balances?.find((b) => b.userId === m.id);
+                const owesAmount = memberBal && memberBal.netBalance < 0 ? Math.abs(memberBal.netBalance) : 0;
+                return (
+                  <div key={m.id} className="list-row">
+                    <div>
+                      <strong>@{m.user.username}</strong> · {m.user.displayName}
+                      <div style={{ marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span className="badge badge-neutral">{m.role}</span>
+                        {owesAmount > 0 && (
+                          <span className="badge badge-danger">
+                            Owes {formatPaise(owesAmount)} (must settle before leaving)
+                          </span>
+                        )}
+                      </div>
                     </div>
+                    {(isAdmin || m.id === user?.id) && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={owesAmount > 0}
+                        title={
+                          owesAmount > 0
+                            ? 'Must pay/settle owed balance before leaving group'
+                            : undefined
+                        }
+                        onClick={() => handleRemoveMember(m.id, m.user.username)}
+                      >
+                        <UserMinus size={14} aria-hidden="true" />
+                        <span>{m.id === user?.id ? 'Leave' : 'Remove'}</span>
+                      </button>
+                    )}
                   </div>
-                  {(isAdmin || m.id === user?.id) && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => handleRemoveMember(m.id, m.user.username)}
-                    >
-                      <UserMinus size={14} aria-hidden="true" />
-                      <span>{m.id === user?.id ? 'Leave' : 'Remove'}</span>
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
 

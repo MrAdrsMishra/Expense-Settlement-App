@@ -6,8 +6,15 @@ import { Errors } from '../utils/errors.js';
 import { buildPagination } from '../utils/response.js';
 import {
   computeGroupFinancialState,
+  computeGroupsFinancialStates,
   getUserPendingApprovalCountsByGroup,
 } from './balanceService.js';
+import {
+  cacheKeys,
+  getCached,
+  setCached,
+  invalidateGroupCaches,
+} from './cacheService.js';
 
 /**
  * Verifies the user is an active member of the group (and optionally admin).
@@ -116,6 +123,8 @@ export async function createGroup({ name, description, memberUsernames = [], mem
     await session.endSession();
   }
 
+  await invalidateGroupCaches(createdGroupId.toString());
+
   return getGroupDetails(createdGroupId.toString(), creator._id);
 }
 
@@ -150,14 +159,12 @@ export async function listUserGroups(userId, { status, page = 1, limit = 10, sea
     .sort({ updatedAt: -1, _id: -1 })
     .lean();
 
-  const [financialStates, pendingCountsByGroup, activeCounts] = await Promise.all([
-    Promise.all(candidateGroups.map((g) => computeGroupFinancialState(g._id))),
-    getUserPendingApprovalCountsByGroup(
-      userId,
-      candidateGroups.map((g) => g._id)
-    ),
+  const candidateGroupIds = candidateGroups.map((g) => g._id);
+  const [statesMap, pendingCountsByGroup, activeCounts] = await Promise.all([
+    computeGroupsFinancialStates(candidateGroupIds),
+    getUserPendingApprovalCountsByGroup(userId, candidateGroupIds),
     GroupMember.aggregate([
-      { $match: { groupId: { $in: candidateGroups.map((g) => g._id) }, status: 'active' } },
+      { $match: { groupId: { $in: candidateGroupIds }, status: 'active' } },
       { $group: { _id: '$groupId', count: { $sum: 1 } } },
     ]),
   ]);
@@ -166,9 +173,9 @@ export async function listUserGroups(userId, { status, page = 1, limit = 10, sea
     activeCounts.map((row) => [row._id.toString(), row.count])
   );
 
-  const enrichedGroups = candidateGroups.map((g, idx) => {
+  const enrichedGroups = candidateGroups.map((g) => {
     const gid = g._id.toString();
-    const state = financialStates[idx];
+    const state = statesMap.get(gid);
     const myEntry = state.balances.find((b) => b.userId === userId.toString());
 
     return {
@@ -204,6 +211,10 @@ export async function listUserGroups(userId, { status, page = 1, limit = 10, sea
 }
 
 export async function getUserGroupsSummary(userId) {
+  const cacheKey = cacheKeys.userGroupsSummary(userId.toString());
+  const cached = await getCached(cacheKey);
+  if (cached) return cached;
+
   const { groups } = await listUserGroups(userId, { page: 1, limit: 10000 });
 
   let activeCount = 0;
@@ -222,7 +233,7 @@ export async function getUserGroupsSummary(userId) {
     pendingApprovalCount += g.pendingApprovalCount;
   }
 
-  return {
+  const summary = {
     activeCount,
     settledCount,
     totalCount: groups.length,
@@ -231,6 +242,9 @@ export async function getUserGroupsSummary(userId) {
     netBalance: totalOwedToMe - totalIOwe,
     pendingApprovalCount,
   };
+
+  await setCached(cacheKey, summary);
+  return summary;
 }
 
 export async function getGroupDetails(groupId, userId) {
@@ -288,6 +302,7 @@ export async function updateGroup(groupId, userId, updates) {
     group.description = updates.description.trim();
   }
   await group.save();
+  await invalidateGroupCaches(groupId);
 
   return getGroupDetails(groupId, userId);
 }
@@ -344,6 +359,7 @@ export async function addGroupMember(groupId, actorUserId, { userId, username, r
   }
 
   await Group.updateOne({ _id: groupId }, { $set: { updatedAt: new Date() } });
+  await invalidateGroupCaches(groupId, [targetUser._id]);
 
   return {
     member: {
@@ -376,6 +392,18 @@ export async function removeGroupMember(groupId, actorUserId, targetUserId) {
     throw Errors.notFound('Active group member not found', 'MEMBER_NOT_FOUND');
   }
 
+  const financialState = await computeGroupFinancialState(groupId);
+  const memberBalance = financialState.balances.find(
+    (b) => b.userId === targetUserId.toString()
+  );
+  if (memberBalance && memberBalance.netBalance < 0) {
+    throw Errors.unprocessable(
+      'Member cannot leave or be removed until their owed balance in this group is paid and verified',
+      [{ field: 'userId', message: 'Owed group expenses must be settled before leaving' }],
+      'UNPAID_BALANCE_CANNOT_LEAVE'
+    );
+  }
+
   if (targetMembership.role === 'admin') {
     const otherAdminsCount = await GroupMember.countDocuments({
       groupId,
@@ -402,6 +430,7 @@ export async function removeGroupMember(groupId, actorUserId, targetUserId) {
   await targetMembership.save();
 
   await Group.updateOne({ _id: groupId }, { $set: { updatedAt: new Date() } });
+  await invalidateGroupCaches(groupId, [targetUserId]);
 
   return {
     removedUserId: targetUserId.toString(),

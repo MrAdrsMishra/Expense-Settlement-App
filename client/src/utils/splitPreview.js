@@ -99,23 +99,11 @@ export function previewItemShares(item) {
   };
 }
 
-export function previewExpenseTotals(items, adjustments) {
+export function previewExpenseTotals(items) {
   const itemPreviews = items.map((it) => previewItemShares(it));
   const subtotal = itemPreviews.reduce((s, p) => s + p.baseAmount, 0);
+  const totalAmount = subtotal;
 
-  let adjustmentTotal = 0;
-  for (const adj of adjustments || []) {
-    const val = Number(adj.value) || 0;
-    const unsigned =
-      adj.calculationType === 'fixed'
-        ? Math.round(val * 100)
-        : Math.round((subtotal * val) / 100);
-    adjustmentTotal += adj.type === 'discount' ? -unsigned : unsigned;
-  }
-
-  const totalAmount = subtotal + adjustmentTotal;
-
-  // Aggregate base shares + proportional adjustment preview per participant
   const memberTotals = new Map();
   itemPreviews.forEach((prev) => {
     prev.shares.forEach((s) => {
@@ -123,21 +111,14 @@ export function previewExpenseTotals(items, adjustments) {
     });
   });
 
-  const userIds = Array.from(memberTotals.keys());
-  const weights = userIds.map((uid) => memberTotals.get(uid));
-  const adjPerUser =
-    userIds.length > 0 && adjustmentTotal !== 0 && weights.some((w) => w > 0)
-      ? allocateByWeightsPreview(adjustmentTotal, weights)
-      : userIds.map(() => 0);
-
-  const participantTotals = userIds.map((uid, i) => ({
+  const participantTotals = Array.from(memberTotals.keys()).map((uid) => ({
     userId: uid,
-    estimatedShare: (memberTotals.get(uid) || 0) + (adjPerUser[i] || 0),
+    estimatedShare: memberTotals.get(uid) || 0,
   }));
 
   return {
     subtotal,
-    adjustmentTotal,
+    adjustmentTotal: 0,
     totalAmount,
     itemPreviews,
     participantTotals,

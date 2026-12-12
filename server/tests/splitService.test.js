@@ -127,7 +127,7 @@ describe('Split Calculation Service (Pure Financial Rules)', () => {
     ).toThrow(/exactly one participant/i);
   });
 
-  it('allocates tax, service_charge, and discount across items and participants preserving exact totals', () => {
+  it('computes multi-item breakdown with zero adjustments and exact final shares equal to base shares', () => {
     const breakdown = calculateExpenseBreakdown({
       items: [
         {
@@ -152,25 +152,20 @@ describe('Split Calculation Service (Pure Financial Rules)', () => {
           participants: [{ userId: 'sam' }],
         },
       ],
-      adjustments: [
-        { type: 'tax', calculationType: 'percentage', value: 5, allocationMode: 'proportional' },
-        { type: 'service_charge', calculationType: 'fixed', value: 3000, allocationMode: 'equal' },
-        { type: 'discount', calculationType: 'fixed', value: 1500, allocationMode: 'proportional' },
-      ],
     });
 
     // subtotal = 60000 + 20000 + 15000 = 95000
-    // 5% tax = 4750; service_charge = +3000; discount = -1500 => adjustmentTotal = 6250
     expect(breakdown.subtotal).toBe(95000);
-    expect(breakdown.adjustmentTotal).toBe(6250);
-    expect(breakdown.totalAmount).toBe(101250);
+    expect(breakdown.adjustmentTotal).toBe(0);
+    expect(breakdown.totalAmount).toBe(95000);
+    expect(breakdown.adjustments).toEqual([]);
 
     let sumFinalShares = 0;
     for (const item of breakdown.items) {
       const itemBaseSum = item.participantShares.reduce((s, p) => s + p.baseShare, 0);
       const itemFinalSum = item.participantShares.reduce((s, p) => s + p.finalShare, 0);
       expect(itemBaseSum).toBe(item.baseAmount);
-      expect(itemFinalSum).toBe(item.baseAmount + item.adjustmentAmount);
+      expect(itemFinalSum).toBe(item.baseAmount);
       sumFinalShares += itemFinalSum;
     }
     expect(sumFinalShares).toBe(breakdown.totalAmount);

@@ -1,57 +1,41 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { api } from '../../services/api.js';
+import React, { useState } from 'react';
 import { useAuth } from '../../hooks/useAuth.jsx';
+import { useApprovalFeed } from '../../hooks/useApprovalFeed.js';
 import { ApprovalCard } from '../payments/ApprovalCard.jsx';
 import { LoadingState, EmptyState, ErrorAlert, PaginationBar } from '../../components/UI.jsx';
 
 export function ApprovalsPage({ onPendingCountChange }) {
   const { user } = useAuth();
-  const [items, setItems] = useState([]);
-  const [pagination, setPagination] = useState(null);
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const fetchApprovals = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const data = await api.listPendingApprovals(page, 10);
-      setItems(data.pendingApprovals || []);
-      setPagination(data.pagination || null);
-      if (onPendingCountChange) {
-        onPendingCountChange(data.pagination?.totalItems || 0);
-      }
-    } catch (err) {
-      setError(err.message || 'Failed to load pending approvals');
-    } finally {
-      setLoading(false);
-    }
-  }, [page, onPendingCountChange]);
-
-  useEffect(() => {
-    fetchApprovals();
-  }, [fetchApprovals]);
+  const {
+    visibleItems,
+    pagination,
+    loading,
+    error,
+    setError,
+    handleDecisionUpdated,
+  } = useApprovalFeed({ page, onPendingCountChange });
 
   const handleUpdated = (updatedData) => {
     setNotice(
       updatedData.payment.status === 'verified'
-        ? 'Payment verified by unanimous approval.'
+        ? 'Payment accepted and verified.'
         : updatedData.payment.status === 'declined'
           ? 'Payment marked as declined.'
           : 'Your approval decision has been recorded.'
     );
-    fetchApprovals();
+    handleDecisionUpdated(updatedData);
   };
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Pending Payment Approvals</h1>
+          <h1 className="page-title">Payment Approvals</h1>
           <p className="page-subtitle">
-            Payments require unanimous acceptance from every participating member before verification.
+            Payments you recorded are read-only until accepted or declined by another participating member.
           </p>
         </div>
       </div>
@@ -65,7 +49,7 @@ export function ApprovalsPage({ onPendingCountChange }) {
 
       {loading ? (
         <LoadingState message="Loading pending approvals..." />
-      ) : items.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <EmptyState
           title="No pending approvals"
           description="You have no payment approvals waiting for your decision."
@@ -73,7 +57,7 @@ export function ApprovalsPage({ onPendingCountChange }) {
       ) : (
         <>
           <div className="list-stack">
-            {items.map((item) => (
+            {visibleItems.map((item) => (
               <ApprovalCard
                 key={item.payment.id}
                 approvalData={item}

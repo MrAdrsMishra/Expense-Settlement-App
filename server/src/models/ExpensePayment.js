@@ -59,6 +59,20 @@ const expensePaymentSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    declinedAt: {
+      type: Date,
+      default: null,
+    },
+    declinedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
     reversedAt: {
       type: Date,
       default: null,

@@ -1,45 +1,52 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../services/api.js';
+import { useAuth } from '../../hooks/useAuth.jsx';
+import { useApprovalFeed } from '../../hooks/useApprovalFeed.js';
 import { formatPaise, formatSignedPaise } from '../../utils/money.js';
+import { ApprovalCard } from '../payments/ApprovalCard.jsx';
 import { LoadingState, EmptyState, ErrorAlert, StatusBadge } from '../../components/UI.jsx';
 
 export function DashboardPage({ onPendingCountChange }) {
+  const { user } = useAuth();
   const [groupSummary, setGroupSummary] = useState(null);
   const [myBalances, setMyBalances] = useState(null);
   const [myExpenses, setMyExpenses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      setLoading(true);
-      setError('');
-      try {
-        const [gs, bal, exp] = await Promise.all([
-          api.getGroupsSummary(),
-          api.getMyBalances(),
-          api.getMyExpenses(1, 5),
-        ]);
-        if (!active) return;
-        setGroupSummary(gs);
-        setMyBalances(bal);
-        setMyExpenses(exp.expenses || []);
-        if (onPendingCountChange) {
-          onPendingCountChange(gs.pendingApprovalCount || 0);
-        }
-      } catch (err) {
-        if (active) setError(err.message || 'Failed to load dashboard');
-      } finally {
-        if (active) setLoading(false);
+  const loadSummary = useCallback(async () => {
+    try {
+      const [gs, bal, exp] = await Promise.all([
+        api.getGroupsSummary(),
+        api.getMyBalances(),
+        api.getMyExpenses(1, 5),
+      ]);
+      setGroupSummary(gs);
+      setMyBalances(bal);
+      setMyExpenses(exp.expenses || []);
+      if (onPendingCountChange) {
+        onPendingCountChange(gs.pendingApprovalCount || 0);
       }
+    } catch (err) {
+      setError(err.message || 'Failed to load dashboard');
+    } finally {
+      setLoading(false);
     }
-    load();
-    return () => {
-      active = false;
-    };
   }, [onPendingCountChange]);
+
+  useEffect(() => {
+    loadSummary();
+  }, [loadSummary]);
+
+  const {
+    visibleItems: approvalItems,
+    handleDecisionUpdated,
+  } = useApprovalFeed({
+    page: 1,
+    onPendingCountChange,
+    onVerified: loadSummary,
+  });
 
   if (loading) return <LoadingState message="Loading dashboard..." />;
 
@@ -85,6 +92,36 @@ export function DashboardPage({ onPendingCountChange }) {
               </div>
             </div>
           </div>
+
+          {approvalItems.length > 0 && (
+            <section style={{ marginBottom: 20 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 10,
+                }}
+              >
+                <h2 className="card-title" style={{ margin: 0 }}>
+                  Payment Approvals
+                </h2>
+                <Link to="/approvals" style={{ fontSize: '0.88rem', fontWeight: 600 }}>
+                  View all approvals
+                </Link>
+              </div>
+              <div className="list-stack">
+                {approvalItems.map((item) => (
+                  <ApprovalCard
+                    key={item.payment.id}
+                    approvalData={item}
+                    currentUserId={user?.id}
+                    onUpdated={handleDecisionUpdated}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
 
           <div className="grid-2">
             <section className="card">

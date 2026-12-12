@@ -7,6 +7,7 @@ import { Errors } from '../utils/errors.js';
 import { buildPagination } from '../utils/response.js';
 import { requireGroupMembership } from './groupService.js';
 import { computeGroupFinancialState } from './balanceService.js';
+import { invalidateGroupCaches } from './cacheService.js';
 
 function formatSettlement(s) {
   return {
@@ -193,6 +194,7 @@ export async function createSettlement(groupId, actorUserId, payload) {
     await session.endSession();
   }
 
+  await invalidateGroupCaches(groupId);
   return getSettlementDetails(createdId.toString(), actorUserId);
 }
 
@@ -313,7 +315,9 @@ export async function completeSettlement(settlementId, actorUserId) {
     await session.endSession();
   }
 
-  return getSettlementDetails(settlementId, actorUserId);
+  const details = await getSettlementDetails(settlementId, actorUserId);
+  await invalidateGroupCaches(details.settlement.groupId);
+  return details;
 }
 
 export async function cancelSettlement(settlementId, actorUserId) {
@@ -365,7 +369,9 @@ export async function cancelSettlement(settlementId, actorUserId) {
     await session.endSession();
   }
 
-  return getSettlementDetails(settlementId, actorUserId);
+  const details = await getSettlementDetails(settlementId, actorUserId);
+  await invalidateGroupCaches(details.settlement.groupId);
+  return details;
 }
 
 export async function reverseSettlement(settlementId, actorUserId, reason = '') {
@@ -412,5 +418,7 @@ export async function reverseSettlement(settlementId, actorUserId, reason = '') 
     await session.endSession();
   }
 
-  return getSettlementDetails(settlementId, actorUserId);
+  const details = await getSettlementDetails(settlementId, actorUserId);
+  await invalidateGroupCaches(details.settlement.groupId);
+  return details;
 }

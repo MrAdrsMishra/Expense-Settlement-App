@@ -1,22 +1,14 @@
 import mongoose from 'mongoose';
 import { env } from './env.js';
 
-let memoryReplSet = null;
-
 /**
- * Connects to MongoDB. Uses MongoMemoryReplSet when USE_MEMORY_DB=true
- * so transactions work locally without an external MongoDB replica set.
+ * Connects directly to the configured cloud MongoDB URI without any local fallback.
  * @param {string} [uriOverride]
  */
 export async function connectDB(uriOverride) {
-  let uri = uriOverride || env.mongodbUri;
-
-  if (!uriOverride && env.useMemoryDb) {
-    const { MongoMemoryReplSet } = await import('mongodb-memory-server');
-    memoryReplSet = await MongoMemoryReplSet.create({
-      replSet: { count: 1, storageEngine: 'wiredTiger' },
-    });
-    uri = memoryReplSet.getUri();
+  const uri = uriOverride || env.mongodbUri;
+  if (!uri) {
+    throw new Error('MONGODB_URI is required. Configure your cloud MongoDB connection string in server/.env.');
   }
 
   mongoose.set('strictQuery', true);
@@ -34,12 +26,8 @@ export async function ensureIndexes() {
 }
 
 /**
- * Closes Mongoose connection and stops any in-memory replica set.
+ * Closes the Mongoose connection.
  */
 export async function disconnectDB() {
   await mongoose.disconnect();
-  if (memoryReplSet) {
-    await memoryReplSet.stop();
-    memoryReplSet = null;
-  }
 }

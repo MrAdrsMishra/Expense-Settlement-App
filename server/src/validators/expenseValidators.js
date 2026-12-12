@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createPaymentSchema } from './paymentValidators.js';
 
 const objectIdRegex = /^[a-f\d]{24}$/i;
 
@@ -27,35 +28,17 @@ export const updateExpenseItemSchema = z
     message: 'At least one field must be provided',
   });
 
-export const adjustmentInputSchema = z.object({
-  type: z.enum(['tax', 'discount', 'service_charge']),
-  calculationType: z.enum(['fixed', 'percentage']),
-  value: z.coerce.number().finite().min(0),
-  allocationMode: z.enum(['proportional', 'equal', 'custom']).optional().default('proportional'),
-  customAllocations: z
-    .array(
-      z.object({
-        itemIndex: z.coerce.number().int().min(0).optional(),
-        expenseItemId: z.string().regex(objectIdRegex).optional(),
-        amount: z.coerce.number().int(),
-      })
-    )
-    .optional()
-    .default([]),
-});
-
 export const createExpenseSchema = z.object({
   title: z.string({ required_error: 'Expense title is required' }).trim().min(1).max(150),
   description: z.string().trim().max(500).optional().default(''),
   items: z.array(expenseItemInputSchema).min(1, 'Expense must contain at least one item'),
-  adjustments: z.array(adjustmentInputSchema).optional().default([]),
+  payments: z.array(createPaymentSchema).optional().default([]),
 });
 
 export const updateExpenseSchema = z
   .object({
     title: z.string().trim().min(1).max(150).optional(),
     description: z.string().trim().max(500).optional(),
-    adjustments: z.array(adjustmentInputSchema).optional(),
     status: z.enum(['active', 'voided']).optional(),
   })
   .refine((d) => Object.keys(d).length > 0, {

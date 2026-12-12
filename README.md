@@ -2,20 +2,20 @@
 
 A full-stack **MERN** application (MongoDB, Express.js, React.js, Node.js, ES6+ JavaScript) for managing shared group expenses, item-level splitting, unanimous payment approvals, automatic net balance calculations, and settlements.
 
-Built to fulfill the **VellKO Media Pvt. Ltd. — MERN Stack Practical Technical Assessment** and all specifications in [final.md](./final.md).
+Built to fulfill the **VellKO Media Pvt. Ltd. — MERN Stack Practical Technical Assessment** and specifications in [server/final.md](./server/final.md).
 
 ---
 
 ## Key Features
 
 - **Unique Usernames & Authentication:** Global lowercase unique usernames (`3–30` chars `[a-z0-9_]`), unique emails, bcrypt password hashing, JWT authentication, and user search without exposing private credentials.
-- **Group Management & Active/Settled Categories:** Role-based member management (`admin`/`member`, soft removal preserving historical ledger), server-side search, pagination (`page`, `limit`, max `50`), and backend-computed `Active` vs `Settled` status.
-- **Item-Level Expense Splitting:** Multiple line items per expense, each with independent participants and split method:
+- **Group Management & Active/Settled Categories:** Role-based member management (`admin`/`member`, soft removal preserving historical ledger, members cannot leave or be removed while owing unpaid balances), server-side search, pagination (`page`, `limit`, max `50`), and backend-computed `Active` vs `Settled` status.
+- **Item-Level Expense Splitting & Instant Payments:** Multiple line items per expense, each with independent participants and split method:
   - `equal`, `percentage` (exact sum 100%), `shares` (positive weights), `custom` (exact paise), and `assigned` (single participant).
   - Integer-paise calculations throughout (no floating-point currency drift) with deterministic largest-remainder rounding.
-  - Tax, discount, and service charge adjustments (`fixed` / `percentage`, `proportional` / `equal` / `custom` allocation).
+  - Optional instant payment capture during expense creation (for members or external payers paying a vendor or group member), or later via Record Payment.
   - Safe item editing and soft-voiding with automatic recalculation.
-- **Unanimous Payment Approval Workflow:** Payments start as `pending_approval`. Every unique active participant across the expense's active items must accept (`verified`), while a single decline marks it `declined`. Concurrent final approvals are protected by MongoDB transactions. Material expense edits invalidate pending approval rounds and bump `approvalVersion`.
+- **Payment Approval Workflow:** Payments start as `pending_approval`. Any required active participant's acceptance marks the payment `verified` (while a single decline while pending marks it `declined`). Concurrent approvals are protected by MongoDB transactions. Material expense edits invalidate pending approval rounds and bump `approvalVersion`.
 - **Balances & Settlements:** Distinguishes vendor payments, member-to-member transfers, external payers, pending records, and completed/reversed settlements. Over-settlement is rejected, and completed groups transition to `Settled` automatically.
 - **Responsive Minimal UI (`#03574D`):** Desktop sidebar navigation, mobile compact header and bottom navigation, 44px+ accessible touch targets, live split previews, and explicit loading/empty/error states.
 
@@ -58,22 +58,45 @@ ExpenseSettlement/
 
 - **Node.js** `>= 20` (tested on `v24.11.1`)
 - **npm** `>= 10`
-- **MongoDB** configured as a replica set (required for multi-document ACID transactions), **or** use the built-in `USE_MEMORY_DB=true` mode powered by `mongodb-memory-server` for zero-setup local evaluation.
+- **Cloud MongoDB Atlas** (or any external MongoDB replica set URI, required for multi-document ACID transactions)
 
 ---
 
 ## Environment Configuration
 
-Copy `.env.example` to `.env` (or `server/.env`) and adjust values as needed:
+Copy `server/.env.example` to `server/.env` and configure your cloud MongoDB URI:
 
 ```env
 NODE_ENV=development
 PORT=5000
-MONGODB_URI=mongodb://127.0.0.1:27017/expense_settlement?replicaSet=rs0
+MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/expense-manage-settelement-app
 JWT_SECRET=change_this_to_a_long_random_secret_in_production
 JWT_EXPIRES_IN=7d
 CLIENT_ORIGIN=http://localhost:5173
-USE_MEMORY_DB=false
+REDIS_URL=redis://127.0.0.1:6379
+CACHE_TTL_SECONDS=45
+```
+
+---
+
+## Running with Docker & Docker Compose
+
+Start **Redis 7**, **Express API** (connecting to your cloud `MONGODB_URI` in `server/.env`), and **React/Nginx client** with one command:
+
+```bash
+docker compose up --build
+```
+
+(Or pass `--env-file` before `up`: `docker compose --env-file server/.env up --build`.)
+
+- **Frontend:** `http://localhost:8080`
+- **Backend API & Health Check:** `http://localhost:5000/api/v1/health`
+- **Redis:** persisted in the named `redis_data` Docker volume with automated health checks.
+
+To stop and clean up containers (keeping volumes):
+
+```bash
+docker compose down
 ```
 
 ---
@@ -83,21 +106,15 @@ USE_MEMORY_DB=false
 ### 1. Install dependencies
 
 ```bash
-npm run install:all
+npm --prefix server install && npm --prefix client install
 ```
 
 ### 2. Run the Backend
 
-- **With an external MongoDB replica set** (set `MONGODB_URI` in `.env`):
+Set `MONGODB_URI` in `server/.env` to your cloud MongoDB Atlas URI and start the server:
 
 ```bash
-npm run dev:server
-```
-
-- **With zero external DB setup** (uses an in-memory MongoDB replica set):
-
-```bash
-npm run dev:memory
+npm --prefix server run dev
 ```
 
 The API server runs at `http://localhost:5000` (health check: `GET /api/v1/health`).
@@ -107,7 +124,7 @@ The API server runs at `http://localhost:5000` (health check: `GET /api/v1/healt
 In a second terminal:
 
 ```bash
-npm run dev:client
+npm --prefix client run dev
 ```
 
 Open `http://localhost:5173` in your browser. Vite proxies `/api` requests to `http://localhost:5000`.

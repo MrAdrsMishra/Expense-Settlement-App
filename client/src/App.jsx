@@ -29,6 +29,12 @@ function ProtectedRoutes() {
 
   useEffect(() => {
     refreshPendingCount();
+    const interval = setInterval(refreshPendingCount, 5000);
+    window.addEventListener('focus', refreshPendingCount);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', refreshPendingCount);
+    };
   }, [refreshPendingCount]);
 
   if (loading) {

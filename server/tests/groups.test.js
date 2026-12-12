@@ -133,4 +133,76 @@ describe('Groups, Members, Permissions, and Pagination', () => {
     expect(summaryRes.body.data.activeCount).toBe(14);
     expect(summaryRes.body.data.settledCount).toBe(0);
   });
+
+  it('prevents a member from leaving or being removed while they owe unpaid expenses, and allows leaving once settled', async () => {
+    const alex = await registerUser(app, { username: 'alex' });
+    const rahul = await registerUser(app, { username: 'rahul' });
+
+    const gRes = await request(app)
+      .post('/api/v1/groups')
+      .set('Authorization', `Bearer ${alex.token}`)
+      .send({ name: 'Roommates', memberUsernames: ['rahul'] });
+    const groupId = gRes.body.data.group.id;
+
+    // Expense of 60000 split equally -> each owes 30000, and Alex paid vendor 60000 (verified)
+    const expRes = await request(app)
+      .post(`/api/v1/groups/${groupId}/expenses`)
+      .set('Authorization', `Bearer ${alex.token}`)
+      .send({
+        title: 'Electricity Bill',
+        items: [
+          {
+            name: 'Bill',
+            quantity: 1,
+            unitPrice: 60000,
+            splitType: 'equal',
+            participants: [{ userId: alex.user.id }, { userId: rahul.user.id }],
+          },
+        ],
+        payments: [
+          {
+            payerType: 'user',
+            paidBy: alex.user.id,
+            paidTo: { type: 'vendor', vendorName: 'PowerCo' },
+            amount: 60000,
+          },
+        ],
+      });
+    const paymentId = expRes.body.data.payments[0].id;
+    await request(app).post(`/api/v1/payments/${paymentId}/decision`).set('Authorization', `Bearer ${alex.token}`).send({ decision: 'accept' });
+    await request(app).post(`/api/v1/payments/${paymentId}/decision`).set('Authorization', `Bearer ${rahul.token}`).send({ decision: 'accept' });
+
+    // Rahul owes 30000 -> Rahul tries to leave -> rejected!
+    const rahulLeaveBlocked = await request(app)
+      .delete(`/api/v1/groups/${groupId}/members/${rahul.user.id}`)
+      .set('Authorization', `Bearer ${rahul.token}`);
+    expect(rahulLeaveBlocked.status).toBe(422);
+    expect(rahulLeaveBlocked.body.error.code).toBe('UNPAID_BALANCE_CANNOT_LEAVE');
+
+    // Admin Alex also cannot remove Rahul while Rahul owes money
+    const adminRemoveBlocked = await request(app)
+      .delete(`/api/v1/groups/${groupId}/members/${rahul.user.id}`)
+      .set('Authorization', `Bearer ${alex.token}`);
+    expect(adminRemoveBlocked.status).toBe(422);
+
+    // Rahul settles 30000 with Alex
+    const settleRes = await request(app)
+      .post(`/api/v1/groups/${groupId}/settlements`)
+      .set('Authorization', `Bearer ${rahul.token}`)
+      .send({
+        paidBy: { type: 'user', userId: rahul.user.id },
+        paidTo: alex.user.id,
+        amount: 30000,
+      });
+    await request(app)
+      .post(`/api/v1/settlements/${settleRes.body.data.settlement.id}/complete`)
+      .set('Authorization', `Bearer ${alex.token}`);
+
+    // Now Rahul's balance is 0 -> Rahul can leave cleanly!
+    const rahulLeaveOk = await request(app)
+      .delete(`/api/v1/groups/${groupId}/members/${rahul.user.id}`)
+      .set('Authorization', `Bearer ${rahul.token}`);
+    expect(rahulLeaveOk.status).toBe(200);
+    expect(rahulLeaveOk.body.data.status).toBe('removed');
+  });
 });

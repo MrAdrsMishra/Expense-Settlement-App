@@ -80,9 +80,10 @@ export const api = {
   getGroupSummary: (groupId) => request(`/groups/${groupId}/summary`),
 
   // Expenses
-  listGroupExpenses: (groupId, { page = 1, limit = 10, search = '' } = {}) => {
+  listGroupExpenses: (groupId, { page = 1, limit = 10, search = '', status = '' } = {}) => {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     if (search.trim()) params.set('search', search.trim());
+    if (status) params.set('status', status);
     return request(`/groups/${groupId}/expenses?${params.toString()}`);
   },
   createExpense: (groupId, payload) =>
@@ -108,8 +109,11 @@ export const api = {
     request(`/payments/${paymentId}/reverse`, { method: 'POST', body: { reason } }),
 
   // Settlements
-  listGroupSettlements: (groupId, { page = 1, limit = 10 } = {}) =>
-    request(`/groups/${groupId}/settlements?page=${page}&limit=${limit}`),
+  listGroupSettlements: (groupId, { page = 1, limit = 10, status = '' } = {}) => {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (status) params.set('status', status);
+    return request(`/groups/${groupId}/settlements?${params.toString()}`);
+  },
   createSettlement: (groupId, payload) =>
     request(`/groups/${groupId}/settlements`, { method: 'POST', body: payload }),
   completeSettlement: (settlementId) =>
